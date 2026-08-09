@@ -1,0 +1,144 @@
+# ============================================================================
+# Vector Pipeline Configuration
+# Consumes Telemetry Events from Kafka & Batch Inserts into ClickHouse
+# ============================================================================
+
+data_dir: /var/lib/vector
+
+# ----------------------------------------------------------------------------
+# 1. KAFKA SOURCES
+# ----------------------------------------------------------------------------
+sources:
+  kafka_logs:
+    type: kafka
+    bootstrap_servers: "kafka:9092"
+    group_id: "vector-log-consumer-group"
+    topics:
+      - "telemetry.logs"
+    decoding:
+      codec: json
+
+  kafka_traces:
+    type: kafka
+    bootstrap_servers: "kafka:9092"
+    group_id: "vector-trace-consumer-group"
+    topics:
+      - "telemetry.traces"
+    decoding:
+      codec: json
+
+  kafka_metrics:
+    type: kafka
+    bootstrap_servers: "kafka:9092"
+    group_id: "vector-metric-consumer-group"
+    topics:
+      - "telemetry.metrics"
+    decoding:
+      codec: json
+
+# ----------------------------------------------------------------------------
+# 2. VRL TRANSFORMS (VECTOR REMAP LANGUAGE)
+# ----------------------------------------------------------------------------
+transforms:
+  transform_logs:
+    type: remap
+    inputs:
+      - kafka_logs
+    source: |
+      .tenant_id = string!(.tenant_id)
+      .service_name = string!(.service_name)
+      .environment = string!(.environment)
+      .timestamp = parse_timestamp!(.timestamp, format: "%+")
+      .severity_text = string!(.severity_text)
+      .severity_number = to_int!(.severity_number)
+      .body = string!(.body)
+      .trace_id = string(.trace_id) ?? ""
+      .span_id = string(.span_id) ?? ""
+      .attributes = object(.attributes) ?? {}
+      .resource_attributes = object(.resource_attributes) ?? {}
+
+  transform_traces:
+    type: remap
+    inputs:
+      - kafka_traces
+    source: |
+      .tenant_id = string!(.tenant_id)
+      .service_name = string!(.service_name)
+      .environment = string!(.environment)
+      .timestamp = parse_timestamp!(.timestamp, format: "%+")
+      .trace_id = string!(.trace_id)
+      .span_id = string!(.span_id)
+      .parent_span_id = string(.parent_span_id) ?? ""
+      .span_name = string!(.span_name)
+      .span_kind = string!(.span_kind)
+      .duration_ms = to_float!(.duration_ms)
+      .status_code = string!(.status_code)
+      .status_message = string(.status_message) ?? ""
+      .attributes = object(.attributes) ?? {}
+      .events = array(.events) ?? []
+
+  transform_metrics:
+    type: remap
+    inputs:
+      - kafka_metrics
+    source: |
+      .tenant_id = string!(.tenant_id)
+      .service_name = string!(.service_name)
+      .environment = string!(.environment)
+      .timestamp = parse_timestamp!(.timestamp, format: "%+")
+      .metric_name = string!(.metric_name)
+      .metric_type = string!(.metric_type)
+      .value = to_float!(.value)
+      .labels = object(.labels) ?? {}
+
+# ----------------------------------------------------------------------------
+# 3. CLICKHOUSE BATCH SINKS
+# ----------------------------------------------------------------------------
+sinks:
+  clickhouse_logs:
+    type: clickhouse
+    inputs:
+      - transform_logs
+    endpoint: "http://clickhouse:8123"
+    database: "telemetry"
+    table: "telemetry_logs"
+    auth:
+      strategy: "basic"
+      user: "default"
+      password: ""
+    batch:
+      max_events: 5000
+      timeout_secs: 2
+    compression: "gzip"
+
+  clickhouse_traces:
+    type: clickhouse
+    inputs:
+      - transform_traces
+    endpoint: "http://clickhouse:8123"
+    database: "telemetry"
+    table: "telemetry_spans"
+    auth:
+      strategy: "basic"
+      user: "default"
+      password: ""
+    batch:
+      max_events: 5000
+      timeout_secs: 2
+    compression: "gzip"
+
+  clickhouse_metrics:
+    type: clickhouse
+    inputs:
+      - transform_metrics
+    endpoint: "http://clickhouse:8123"
+    database: "telemetry"
+    table: "telemetry_metrics"
+    auth:
+      strategy: "basic"
+      user: "default"
+      password: ""
+    batch:
+      max_events: 5000
+      timeout_secs: 2
+    compression: "gzip"

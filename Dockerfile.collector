@@ -1,0 +1,24 @@
+# Multi-stage Dockerfile for Go Telemetry Collector Service
+FROM golang:1.22-alpine AS builder
+
+WORKDIR /app
+
+# Copy dependency definition and source files
+COPY go.mod ./
+COPY cmd/ ./cmd/
+COPY internal/ ./internal/
+
+# Build statically linked binary
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-w -s" -o collector ./cmd/collector
+
+# Final lightweight container
+FROM alpine:3.19
+
+RUN apk --no-cache add ca-certificates
+
+WORKDIR /app
+COPY --from=builder /app/collector .
+
+EXPOSE 8080
+
+ENTRYPOINT ["./collector"]
